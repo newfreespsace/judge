@@ -57,10 +57,12 @@ export async function runCommonTask<
 >({
   task,
   extraParameters,
-  onTestcase
+  onTestcase,
+  onResult = (status, score) => task.events.finished(status, score)
 }: {
   task: SubmissionTask<JudgeInfo, SubmissionContent, TestcaseResult, ExtraParameters>;
   extraParameters: ExtraParameters;
+  onResult?: (status: SubmissionStatus, score: number) => void | Promise<void>;
   onTestcase: (
     task: SubmissionTask<JudgeInfo, SubmissionContent, TestcaseResult, ExtraParameters>,
     judgeInfo: JudgeInfo,
@@ -254,9 +256,9 @@ export async function runCommonTask<
     // This shouldn't happen
     throw new Error("Couldn't determine submission result status");
   } else if (firstNonAcceptedStatus === null) {
-    task.events.finished(SubmissionStatus.Accepted, roundedScore);
+    await onResult(SubmissionStatus.Accepted, roundedScore);
   } else {
-    task.events.finished(firstNonAcceptedStatus as unknown as SubmissionStatus, roundedScore);
+    await onResult(firstNonAcceptedStatus as unknown as SubmissionStatus, roundedScore);
   }
 }
 

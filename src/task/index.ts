@@ -17,6 +17,7 @@ export type Task<TaskExtraInfo, Progress> = TaskMeta & {
   priority: number;
   extraInfo: TaskExtraInfo;
   reportProgressRaw: (progress: Progress) => void;
+  getExtraTest?: (id: number) => Promise<{ input: Buffer; output: Buffer } | false>;
 };
 
 export type TaskHandler<T> = (task: Task<T, unknown>) => Promise<void>;

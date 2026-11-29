@@ -31,6 +31,7 @@ export interface SubmissionExtraInfo<JudgeInfo, SubmissionContent> {
   testData: Record<string, string>; // filename -> uuid
   submissionContent: SubmissionContent;
   file?: SubmissionFileInfo;
+  extraTests?: { version: string; baseRevision: string; caseIds: number[]; replayBase?: boolean };
 }
 
 export enum SubmissionProgressType {
@@ -77,6 +78,8 @@ export interface SubmissionProgress<TestcaseResult> {
   status?: SubmissionStatus;
   score?: number;
   totalOccupiedTime?: number;
+  extraTests?: ExtraTestResult;
+  extraTestsVersion?: string;
 
   compile?: {
     success: boolean;
@@ -119,7 +122,7 @@ export interface SubmissionTask<JudgeInfo, SubmissionContent, TestcaseResult, Ex
     testcaseRunning(subtaskIndex: number, testcaseIndex: number): void;
     testcaseFinished(subtaskIndex: number, testcaseIndex: number, result: TestcaseResult): void;
     subtaskScoreUpdated(subtaskIndex: number, newScore: number): void;
-    finished(status: SubmissionStatus, score: number): void;
+    finished(status: SubmissionStatus, score: number, extraTests?: ExtraTestResult): void;
   };
 
   // The file submitted by the user, will be automatically downloaded, only for some problem types.
@@ -310,12 +313,14 @@ export default async function onSubmission<JudgeInfo, SubmissionContent, Testcas
         progress.subtasks[subtaskIndex].score = (newScore * progress.subtasks[subtaskIndex].fullScore) / 100;
         task.reportProgressRaw(progress);
       },
-      finished(status, score) {
+      finished(status, score, extraTests) {
         if (finished) return;
         finished = true;
         progress.progressType = SubmissionProgressType.Finished;
         progress.status = status;
         progress.score = score;
+        if (task.extraInfo.extraTests) progress.extraTestsVersion = task.extraInfo.extraTests.version;
+        if (extraTests) progress.extraTests = extraTests;
         progress.totalOccupiedTime = +new Date() - +startTime;
         task.reportProgressRaw(progress);
       }
@@ -333,6 +338,8 @@ export default async function onSubmission<JudgeInfo, SubmissionContent, Testcas
     task.reportProgressRaw({
       progressType: SubmissionProgressType.Finished,
       status: isConfigurationError ? SubmissionStatus.ConfigurationError : SubmissionStatus.SystemError,
+      totalOccupiedTime: +new Date() - +startTime,
+      extraTestsVersion: task.extraInfo.extraTests?.version,
       systemMessage: isConfigurationError ? e.originalMessage : e.stack || String(e)
     });
     if (!isConfigurationError) winston.error(`Error on submission task ${task.taskId}, ${e.stack || e}`);
@@ -341,4 +348,13 @@ export default async function onSubmission<JudgeInfo, SubmissionContent, Testcas
     // Remove downloaded submission file
     if (task.file) task.file.dispose();
   }
+}
+
+export interface ExtraTestResult {
+  version: string;
+  baseRevision: string;
+  ordinaryScore: number;
+  ordinaryStatus: SubmissionStatus;
+  failedCaseId?: number;
+  verdict?: SubmissionStatus;
 }

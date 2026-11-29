@@ -6,6 +6,7 @@ import SocketIOParser from "socket.io-msgpack-parser";
 import config, { updateServerSideConfig } from "./config";
 import taskHandler, { Task } from "./task";
 import { HackTask, runHack } from "./task/hack";
+import { SubmissionProgress, SubmissionProgressType } from "./task/submission";
 
 import getSystemInfo from "./systemInfo";
 import { CanceledError } from "./error";
@@ -15,6 +16,8 @@ export class RPC {
   private socket: Socket;
 
   private hackVersion: number;
+
+  private extraTestsVersion: number;
 
   /**
    * For each task:
@@ -38,7 +41,8 @@ export class RPC {
       path: "/api/socket",
       transports: ["websocket"],
       query: {
-        key: config.key
+        key: config.key,
+        extraTests: "1"
       },
       ...{
         maxHttpBufferSize: 1e9,
@@ -63,14 +67,18 @@ export class RPC {
 
     await this.withTimeout(
       new Promise<void>(resolve => {
-        this.socket.on("ready", async (name: string, serverSideConfig: unknown, capabilities?: { hack?: number }) => {
-          winston.info(`Successfully authorized as ${name}`);
-          updateServerSideConfig(serverSideConfig);
-          this.hackVersion = capabilities?.hack;
-          this.socket.emit("systemInfo", await getSystemInfo());
+        this.socket.on(
+          "ready",
+          async (name: string, serverSideConfig: unknown, capabilities?: { hack?: number; extraTests?: number }) => {
+            winston.info(`Successfully authorized as ${name}`);
+            updateServerSideConfig(serverSideConfig);
+            this.hackVersion = capabilities?.hack;
+            this.extraTestsVersion = capabilities?.extraTests;
+            this.socket.emit("systemInfo", await getSystemInfo());
 
-          resolve();
-        });
+            resolve();
+          }
+        );
       })
     );
   }
@@ -211,6 +219,7 @@ export class RPC {
       });
 
       const { task, ack } = taskAndAck;
+      task.getExtraTest = id => this.request("getExtraTest", { id, taskId: task.taskId });
       const taskInfo = `{ taskId: ${task.taskId}, type: ${task.type} }`;
       winston.info(`[Thread ${threadId}] Got task: ${taskInfo}`);
 
@@ -252,6 +261,46 @@ export class RPC {
 
       ack();
       winston.info(`[Thread ${threadId}] Sent ack for finished task ${taskInfo}`);
+    }
+  }
+
+  async startExtraTestsConsumer() {
+    if (this.extraTestsVersion !== 1) return;
+    for (;;) {
+      const task = await this.request<Task<unknown, SubmissionProgress<unknown>> | false>("claimExtraTests", 1);
+      if (!task) {
+        await new Promise(resolve => {
+          setTimeout(resolve, 2000);
+        });
+        continue;
+      }
+      const { taskId, type } = task;
+      this.pendingTaskCancelCallback.set(taskId, new Set());
+      const heartbeat = setInterval(async () => {
+        try {
+          if (!(await this.request<boolean>("heartbeatExtraTests", taskId))) this.cancelTask(taskId);
+        } catch {
+          this.cancelTask(taskId);
+        }
+      }, 15000);
+
+      let finished: SubmissionProgress<unknown>;
+      task.getExtraTest = id => this.request("getExtraTest", { id, taskId });
+      task.reportProgressRaw = progress => {
+        this.ensureNotCanceled(taskId);
+        if (progress.progressType === SubmissionProgressType.Finished) finished = progress;
+      };
+      try {
+        await taskHandler(task);
+        this.ensureNotCanceled(taskId);
+        if (finished)
+          await this.request<boolean>("finishExtraTests", { taskMeta: { taskId, type }, progress: finished });
+      } catch (error) {
+        if (!(error instanceof CanceledError)) winston.error(`Unable to process Extra Tests task ${taskId}`);
+      } finally {
+        clearInterval(heartbeat);
+        this.pendingTaskCancelCallback.delete(taskId);
+      }
     }
   }
 }

@@ -13,5 +13,5 @@ if (process.getuid() !== 0) {
 rpc.connect().then(() => {
   startTestdataCacheCleanup();
   for (let i = 0; i < config.taskConsumingThreads; i++) rpc.startTaskConsumerThread(i);
-  return rpc.startHackConsumer();
+  return Promise.all([rpc.startHackConsumer(), rpc.startExtraTestsConsumer()]);
 });

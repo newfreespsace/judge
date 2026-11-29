@@ -3,7 +3,7 @@ import fs from "fs";
 import { v4 as uuid } from "uuid";
 import { SandboxStatus } from "simple-sandbox";
 
-import { SubmissionTask, SubmissionStatus, ProblemSample } from "@/task/submission";
+import { SubmissionTask, SubmissionStatus, ProblemSample, ExtraTestResult } from "@/task/submission";
 import { compile, CompileResultSuccess } from "@/compile";
 import { CpuAffinityStrategy, runSandbox, SANDBOX_INSIDE_PATH_BINARY, SANDBOX_INSIDE_PATH_WORKING } from "@/sandbox";
 import getLanguage from "@/languages";
@@ -24,6 +24,7 @@ import * as fsNative from "@/fsNative";
 import { runTaskQueued } from "@/taskQueue";
 
 import { JudgeInfoTraditional, TestcaseConfig } from "./judgeInfo";
+import { evaluateExtraTests } from "./extraTests";
 
 import { runCommonTask, getExtraSourceFiles } from "../common";
 
@@ -360,6 +361,46 @@ export async function runTask(
   }
 
   try {
+    const plan = task.extraInfo.extraTests;
+    const finish = async (status: SubmissionStatus, score: number) => {
+      if (!plan) return task.events.finished(status, score);
+      const extra: ExtraTestResult = {
+        version: plan.version,
+        baseRevision: plan.baseRevision,
+        ordinaryStatus: status,
+        ordinaryScore: score
+      };
+      if (status === SubmissionStatus.Accepted) {
+        const failure = await evaluateExtraTests(plan.caseIds, async id => {
+          // Each case is fetched separately to bound memory and transport size.
+          const bytes = await task.getExtraTest(id);
+          if (!bytes) throw new Error("Extra test data could not be loaded");
+          const result = await runTaskQueued(
+            async workingDirectory =>
+              await runTestcase(
+                task,
+                judgeInfo,
+                0,
+                { inputData: "", outputData: "", bytes },
+                null,
+                null,
+                null,
+                [compileResult, customCheckerCompileResult],
+                workingDirectory
+              )
+          );
+          return result.status as unknown as SubmissionStatus;
+        });
+        if (failure) {
+          return task.events.finished(SubmissionStatus.PartiallyCorrect, 97, { ...extra, ...failure });
+        }
+      }
+      return task.events.finished(status, score, extra);
+    };
+    if (plan?.replayBase) {
+      await finish(SubmissionStatus.Accepted, 100);
+      return;
+    }
     await runCommonTask<
       JudgeInfoTraditional,
       TestcaseConfig,
@@ -369,7 +410,8 @@ export async function runTask(
     >({
       task,
       extraParameters: [compileResult, customCheckerCompileResult],
-      onTestcase: runTestcase
+      onTestcase: runTestcase,
+      onResult: finish
     });
   } finally {
     await compileResult.dereference();
