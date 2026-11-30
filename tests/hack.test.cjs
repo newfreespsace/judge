@@ -168,6 +168,30 @@ test("validates stdin then preserves raw reference output for a file I/O target"
   assert.equal(calls.released, 1);
 });
 
+test("uses standard I/O for the reference solution while the target keeps file I/O", async () => {
+  const output = Buffer.from("answer\n");
+  const { runHack, calls } = await loadWorker({
+    support: [
+      { status: sandboxStatus.OK, code: 0 },
+      { status: sandboxStatus.OK, code: 0, output }
+    ],
+    target: [verdict.WrongAnswer]
+  });
+  const request = task();
+  const fileIo = { inputFilename: "p.in", outputFilename: "p.out" };
+  request.snapshot.judgeInfo.fileIo = fileIo;
+  request.snapshot.referenceStandardIo = true;
+
+  assert.deepEqual(await runHack(request), { outcome: "Succeeded", verdict: verdict.WrongAnswer, output });
+  assert.deepEqual(calls.support.map(call => call.input), [request.input, request.input]);
+  assert.ok(calls.support[1].options.stdinFile);
+  assert.ok(calls.support[1].options.stdoutFile);
+  assert.notEqual(path.basename(calls.support[1].options.stdinFile), "p.in");
+  assert.notEqual(path.basename(calls.support[1].options.stdoutFile), "p.out");
+  assert.deepEqual(calls.target[0][1].fileIo, fileIo);
+  assert.deepEqual(calls.target[0].slice(-2), [request.input, output]);
+});
+
 test("C++ compilation passes validator defines and caches the binary separately", async () => {
   const directory = await fs.mkdtemp(path.join(fixtureRoot, "compile-"));
   const parameters = [];
@@ -394,6 +418,16 @@ test("RPC skips the queue for old servers and stops work when the lease is rejec
   await consumed;
   assert.deepEqual(calls, ["claim", "heartbeat"]);
   assert.equal(intervals.size, 0);
+
+  capabilities = { hack: 1, hackClaim: 2 };
+  const updatedRpc = new RPC();
+  await updatedRpc.connect();
+  updatedRpc.request = (event, payload) => {
+    assert.equal(event, "claimHack");
+    assert.equal(payload, 2);
+    return Promise.reject(stop);
+  };
+  await assert.rejects(updatedRpc.startHackConsumer(), { message: stop.message });
 });
 
 test("Extra Tests confirm TLE, stop after a failure, and retry judge faults", async () => {

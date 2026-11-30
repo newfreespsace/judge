@@ -15,7 +15,7 @@ export class RPC {
   // eslint-disable-next-line no-undef
   private socket: Socket;
 
-  private hackVersion: number;
+  private hackClaimVersion: number;
 
   private extraTestsVersion: number;
 
@@ -69,10 +69,15 @@ export class RPC {
       new Promise<void>(resolve => {
         this.socket.on(
           "ready",
-          async (name: string, serverSideConfig: unknown, capabilities?: { hack?: number; extraTests?: number }) => {
+          async (
+            name: string,
+            serverSideConfig: unknown,
+            capabilities?: { hack?: number; hackClaim?: number; extraTests?: number }
+          ) => {
             winston.info(`Successfully authorized as ${name}`);
             updateServerSideConfig(serverSideConfig);
-            this.hackVersion = capabilities?.hack;
+            this.hackClaimVersion = capabilities?.hack === 1 ? 1 : 0;
+            if (this.hackClaimVersion && capabilities.hackClaim === 2) this.hackClaimVersion = 2;
             this.extraTestsVersion = capabilities?.extraTests;
             this.socket.emit("systemInfo", await getSystemInfo());
 
@@ -169,10 +174,10 @@ export class RPC {
   }
 
   async startHackConsumer() {
-    if (this.hackVersion !== 1) return;
+    if (!this.hackClaimVersion) return;
 
     for (;;) {
-      const task = await this.request<HackTask | false>("claimHack", 1);
+      const task = await this.request<HackTask | false>("claimHack", this.hackClaimVersion);
       if (!task) {
         await new Promise(resolve => {
           setTimeout(resolve, 2000);

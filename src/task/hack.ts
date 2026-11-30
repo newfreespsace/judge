@@ -25,6 +25,7 @@ export interface HackTask {
     judgeInfo: HackJudgeInfo;
     validator: CompileTask;
     reference: CompileTask;
+    referenceStandardIo?: true;
     testData: Record<string, string>;
     artifacts: Record<string, string>;
   };
@@ -87,7 +88,7 @@ async function runSupportProgram(task: HackTask, program: CompileTask, validate:
   if (!(compiled instanceof CompileResultSuccess)) throw new Error("Failed to compile Hack support program");
 
   const { timeLimit, memoryLimit, fileIo } = task.snapshot.judgeInfo;
-  const useFileIo = !validate && fileIo;
+  const useFileIo = !validate && !task.snapshot.referenceStandardIo && fileIo;
   try {
     return await runTaskQueued(async directory => {
       const binary = { outside: compiled.binaryDirectory, inside: SANDBOX_INSIDE_PATH_BINARY };
