@@ -31,7 +31,13 @@ export interface SubmissionExtraInfo<JudgeInfo, SubmissionContent> {
   testData: Record<string, string>; // filename -> uuid
   submissionContent: SubmissionContent;
   file?: SubmissionFileInfo;
-  extraTests?: { version: string; baseRevision: string; caseIds: number[]; replayBase?: boolean };
+  extraTests?: {
+    version: string;
+    baseRevision: string;
+    caseIds: number[];
+    replayBase?: boolean;
+    reportTestcaseDetails?: boolean;
+  };
 }
 
 export enum SubmissionProgressType {
@@ -123,7 +129,7 @@ export interface SubmissionTask<JudgeInfo, SubmissionContent, TestcaseResult, Ex
     testcaseRunning(subtaskIndex: number, testcaseIndex: number): void;
     testcaseFinished(subtaskIndex: number, testcaseIndex: number, result: TestcaseResult): void;
     subtaskScoreUpdated(subtaskIndex: number, newScore: number): void;
-    extraTestsUpdated(extraTests: ExtraTestResult): void;
+    extraTestsUpdated(extraTests: ExtraTestResult, testcaseHash?: string, testcaseResult?: TestcaseResult): void;
     finished(status: SubmissionStatus, score: number, extraTests?: ExtraTestResult): void;
   };
 
@@ -315,10 +321,14 @@ export default async function onSubmission<JudgeInfo, SubmissionContent, Testcas
         progress.subtasks[subtaskIndex].score = (newScore * progress.subtasks[subtaskIndex].fullScore) / 100;
         task.reportProgressRaw(progress);
       },
-      extraTestsUpdated(extraTests) {
+      extraTestsUpdated(extraTests, testcaseHash, testcaseResult) {
         if (finished) return;
         progress.progressType = SubmissionProgressType.Running;
         progress.extraTests = extraTests;
+        if (testcaseHash && testcaseResult) {
+          progress.testcaseResult ??= {};
+          progress.testcaseResult[testcaseHash] = testcaseResult;
+        }
         task.reportProgressRaw(progress);
       },
       finished(status, score, extraTests) {
@@ -363,7 +373,8 @@ export interface ExtraTestResult {
   baseRevision: string;
   ordinaryScore: number;
   ordinaryStatus: SubmissionStatus;
-  testcases?: (SubmissionStatus | "Waiting" | "Running" | "Skipped")[];
+  testcases?: (Traditional.TestcaseStatusTraditional | "Waiting" | "Running" | "Skipped")[];
+  testcaseDetails?: Record<number, { caseId: number; testcaseHash: string }>;
   failedCaseId?: number;
   verdict?: SubmissionStatus;
 }

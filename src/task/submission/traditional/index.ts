@@ -12,6 +12,7 @@ import { safelyJoinPath, MappedPath } from "@/utils";
 import {
   isOmittableString,
   OmittableString,
+  bufferToOmitted,
   prependOmittableString,
   readFileOmitted,
   stringToOmited
@@ -91,7 +92,7 @@ async function runTestcase(
   },
   judgeInfo: HackJudgeInfo,
   sampleId: number,
-  sample: ProblemSample & { bytes?: { input: Buffer; output: Buffer } },
+  sample: ProblemSample & { bytes?: { input: Buffer; output: Buffer }; captureDetails?: boolean },
   subtaskIndex: number,
   testcaseIndex: number,
   testcase: TestcaseConfig,
@@ -198,7 +199,12 @@ async function runTestcase(
     if (!exists) result.status = TestcaseStatusTraditional.FileError;
   }
 
-  if (!hackBytes) {
+  if (hackBytes && sample.captureDetails) {
+    result.input = bufferToOmitted(hackBytes.input, serverSideConfig.limit.dataDisplay);
+    result.output = bufferToOmitted(hackBytes.output, serverSideConfig.limit.dataDisplay);
+    result.userOutput = await readFileOmitted(outputFile.outside, serverSideConfig.limit.dataDisplay, true);
+    result.userError = await readFileOmitted(stderrFile.outside, serverSideConfig.limit.stderrDisplay, true);
+  } else if (!hackBytes) {
     result.input = isSample
       ? stringToOmited(sample.inputData, serverSideConfig.limit.dataDisplay)
       : await readFileOmitted(getFile(task.extraInfo.testData[testcase.inputFile]), serverSideConfig.limit.dataDisplay);
@@ -372,19 +378,20 @@ export async function runTask(
       };
       if (status === SubmissionStatus.Accepted && plan.caseIds.length) {
         extra.testcases = plan.caseIds.map(() => "Waiting");
+        if (plan.reportTestcaseDetails) extra.testcaseDetails = {};
         const failure = await evaluateExtraTests(
           plan.caseIds,
           async id => {
             // Each case is fetched separately to bound memory and transport size.
             const bytes = await task.getExtraTest(id);
             if (!bytes) throw new Error("Extra test data could not be loaded");
-            const result = await runTaskQueued(
+            return await runTaskQueued(
               async workingDirectory =>
                 await runTestcase(
                   task,
                   judgeInfo,
                   0,
-                  { inputData: "", outputData: "", bytes },
+                  { inputData: "", outputData: "", bytes, captureDetails: plan.reportTestcaseDetails },
                   null,
                   null,
                   null,
@@ -392,10 +399,16 @@ export async function runTask(
                   workingDirectory
                 )
             );
-            return result.status as unknown as SubmissionStatus;
           },
-          (index, testcaseStatus) => {
-            extra.testcases[index] = testcaseStatus;
+          (index, result) => {
+            extra.testcases[index] = result === "Running" ? result : result.status;
+            if (result !== "Running" && extra.testcaseDetails) {
+              const caseId = plan.caseIds[index];
+              const testcaseHash = `extra-test:${caseId}`;
+              extra.testcaseDetails[index] = { caseId, testcaseHash };
+              task.events.extraTestsUpdated(extra, testcaseHash, result);
+              return;
+            }
             task.events.extraTestsUpdated(extra);
           }
         );
@@ -403,7 +416,11 @@ export async function runTask(
           extra.testcases = extra.testcases.map(testcaseStatus =>
             testcaseStatus === "Waiting" ? "Skipped" : testcaseStatus
           );
-          return task.events.finished(SubmissionStatus.PartiallyCorrect, 97, { ...extra, ...failure });
+          return task.events.finished(SubmissionStatus.PartiallyCorrect, 97, {
+            ...extra,
+            failedCaseId: failure.failedCaseId,
+            verdict: failure.verdict as SubmissionStatus
+          });
         }
       }
       return task.events.finished(status, score, extra);

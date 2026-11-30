@@ -443,18 +443,18 @@ test("Extra Tests confirm TLE, stop after a failure, and retry judge faults", as
       [1, 2, 3],
       async id => {
         seen.push(id);
-        return results.shift();
+        return { status: results.shift(), time: seen.length };
       },
-      (index, status) => progress.push([index, status])
+      (index, result) => progress.push([index, result])
     ),
     { failedCaseId: 2, verdict: verdict.WrongAnswer }
   );
   assert.deepEqual(seen, [1, 1, 1, 2]);
   assert.deepEqual(progress, [
     [0, "Running"],
-    [0, "Accepted"],
+    [0, { status: "Accepted", time: 3 }],
     [1, "Running"],
-    [1, "WrongAnswer"]
+    [1, { status: "WrongAnswer", time: 4 }]
   ]);
 
   const ignoreProgress = () => {};
@@ -464,7 +464,7 @@ test("Extra Tests confirm TLE, stop after a failure, and retry judge faults", as
       [1],
       async () => {
         attempts++;
-        return verdict.TimeLimitExceeded;
+        return { status: verdict.TimeLimitExceeded };
       },
       ignoreProgress
     ),
@@ -473,7 +473,7 @@ test("Extra Tests confirm TLE, stop after a failure, and retry judge faults", as
   assert.equal(attempts, 2);
   assert.equal(await evaluateExtraTests([], async () => assert.fail("no extra case expected"), ignoreProgress), null);
   await assert.rejects(
-    evaluateExtraTests([1], async () => verdict.JudgementFailed, ignoreProgress),
+    evaluateExtraTests([1], async () => ({ status: verdict.JudgementFailed }), ignoreProgress),
     /checker failed/
   );
   await assert.rejects(
@@ -490,6 +490,7 @@ test("Extra Tests confirm TLE, stop after a failure, and retry judge faults", as
 
 test("Traditional reuses its compilation and applies 97 only after ordinary AC", async () => {
   const workdir = await fs.mkdtemp(path.join(fixtureRoot, "extra-"));
+  const previews = await loadSource("omittableString.ts", {});
   const { evaluateExtraTests } = await loadSource("task/submission/traditional/extraTests.ts", {
     "@/error": { CanceledError },
     "..": { SubmissionStatus: verdict }
@@ -518,18 +519,19 @@ test("Traditional reuses its compilation and applies 97 only after ordinary AC",
         const working = options.extraMounts[1].mappedPath.outside;
         inputs.push(await fs.readFile(path.join(working, "case.in"), "utf8"));
         await fs.writeFile(path.join(working, "case.out"), correctOutput ? "correct\n" : "incorrect\n");
-        return { status: sandboxStatus.OK, time: 1000, memory: 128 };
+        await fs.writeFile(path.join(working, path.basename(options.stderrFile)), "stderr\n");
+        return { status: sandboxStatus.OK, time: 1000000, memory: 128 * 1024 };
       }
     },
     "@/languages": () => ({ run: options => options }),
-    "@/config": { serverSideConfig: { limit: { outputSize: 1024 } } },
+    "@/config": { serverSideConfig: { limit: { outputSize: 1024, dataDisplay: 4, stderrDisplay: 3 } } },
     "@/utils": {
       safelyJoinPath: (base, name) =>
         typeof base === "string"
           ? path.join(base, name)
           : { outside: path.join(base.outside, name), inside: path.join(base.inside, name) }
     },
-    "@/omittableString": { isOmittableString: () => false },
+    "@/omittableString": previews,
     "@/file": {},
     "@/error": { CanceledError },
     "@/checkers/builtin": {
@@ -564,7 +566,7 @@ test("Traditional reuses its compilation and applies 97 only after ordinary AC",
     "./interaction": {},
     "./submit-answer": {}
   });
-  const plan = { version: "plan", baseRevision: "base", caseIds: [7, 8] };
+  const plan = { version: "plan", baseRevision: "base", caseIds: [7, 8], reportTestcaseDetails: true };
   const task = {
     taskId: "test-extra",
     extraInfo: {
@@ -600,7 +602,19 @@ test("Traditional reuses its compilation and applies 97 only after ordinary AC",
     ordinaryStatus: "Accepted",
     failedCaseId: 7,
     verdict: "WrongAnswer",
-    testcases: ["WrongAnswer", "Skipped"]
+    testcases: ["WrongAnswer", "Skipped"],
+    testcaseDetails: { 0: { caseId: 7, testcaseHash: "extra-test:7" } }
+  });
+  assert.deepEqual(failed.testcaseResult["extra-test:7"], {
+    testcaseInfo: { timeLimit: 1000, memoryLimit: 128, inputFile: null, outputFile: null },
+    status: "WrongAnswer",
+    score: 0,
+    time: 1,
+    memory: 128,
+    input: "7\n",
+    output: { data: "corr", omittedLength: 4 },
+    userOutput: { data: "inco", omittedLength: 6 },
+    userError: { data: "std", omittedLength: 4 }
   });
 
   ordinaryStatus = verdict.WrongAnswer;
@@ -618,7 +632,15 @@ test("Traditional reuses its compilation and applies 97 only after ordinary AC",
   assert.equal(passed.status, "Accepted");
   assert.equal(passed.score, 100);
   assert.deepEqual(passed.extraTests.testcases, ["Accepted", "Accepted"]);
+  assert.deepEqual(Object.keys(passed.testcaseResult), ["extra-test:7", "extra-test:8"]);
   assert.equal(passed.subtasks, undefined);
+
+  plan.reportTestcaseDetails = false;
+  await onSubmission(task);
+  const legacy = reports.pop();
+  assert.deepEqual(legacy.extraTests.testcases, ["Accepted", "Accepted"]);
+  assert.equal(legacy.extraTests.testcaseDetails, undefined);
+  assert.equal(legacy.testcaseResult, undefined);
 
   plan.caseIds = [];
   await onSubmission(task);
@@ -627,4 +649,15 @@ test("Traditional reuses its compilation and applies 97 only after ordinary AC",
   assert.equal(restored.score, 100);
   assert.equal(restored.extraTests.testcases, undefined);
   assert.equal(ordinaryCalls, 2, "a known ordinary result can be reused for restoration");
+});
+
+test("extra test preview reads accept regular files and omit symbolic links", async () => {
+  const { readFileOmitted } = await loadSource("omittableString.ts", {});
+  const directory = await fs.mkdtemp(path.join(fixtureRoot, "extra-preview-"));
+  const file = path.join(directory, "output");
+  const link = path.join(directory, "symbolic-link");
+  await fs.writeFile(file, "content");
+  await fs.symlink(file, link);
+  assert.deepEqual(await readFileOmitted(file, 4, true), { data: "cont", omittedLength: 3 });
+  assert.equal(await readFileOmitted(link, 4, true), "");
 });

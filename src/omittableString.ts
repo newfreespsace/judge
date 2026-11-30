@@ -7,17 +7,26 @@ export type OmittableString =
       omittedLength: number;
     };
 
-export async function readFileOmitted(filePath: string, lengthLimit: number): Promise<OmittableString> {
+export async function readFileOmitted(
+  filePath: string,
+  lengthLimit: number,
+  regularFileOnly = false
+): Promise<OmittableString> {
   let file: fs.promises.FileHandle;
   try {
     try {
-      file = await fs.promises.open(filePath, "r");
+      if (regularFileOnly && !(await fs.promises.lstat(filePath)).isFile()) return "";
+      // eslint-disable-next-line no-bitwise
+      const flags = regularFileOnly ? fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK : "r";
+      file = await fs.promises.open(filePath, flags);
     } catch (e) {
-      if (e.code === "ENOENT") return "";
+      if (e.code === "ENOENT" || (regularFileOnly && e.code === "ELOOP")) return "";
       throw e;
     }
 
-    const fullLength = (await file.stat()).size;
+    const stat = await file.stat();
+    if (regularFileOnly && !stat.isFile()) return "";
+    const fullLength = stat.size;
     const buffer = Buffer.allocUnsafe(Math.min(fullLength, lengthLimit));
     const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
     const data = buffer.toString("utf8");
@@ -30,6 +39,11 @@ export async function readFileOmitted(filePath: string, lengthLimit: number): Pr
   } finally {
     if (file) await file.close();
   }
+}
+
+export function bufferToOmitted(buffer: Buffer, lengthLimit: number): OmittableString {
+  const data = buffer.subarray(0, lengthLimit).toString("utf8");
+  return buffer.length > lengthLimit ? { data, omittedLength: buffer.length - lengthLimit } : data;
 }
 
 export function stringToOmited(str: string, lengthLimit: number): OmittableString {
