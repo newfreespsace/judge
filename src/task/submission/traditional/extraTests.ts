@@ -23,10 +23,16 @@ async function checkExtraTest(id: number, evaluate: (id: number) => Promise<Subm
   return undefined;
 }
 
-export async function evaluateExtraTests(caseIds: number[], evaluate: (id: number) => Promise<SubmissionStatus>) {
-  for (const id of caseIds) {
+export async function evaluateExtraTests(
+  caseIds: number[],
+  evaluate: (id: number) => Promise<SubmissionStatus>,
+  onProgress: (index: number, status: SubmissionStatus | "Running") => void
+) {
+  for (const [index, id] of caseIds.entries()) {
+    onProgress(index, "Running");
     // eslint-disable-next-line no-await-in-loop
     const verdict = await checkExtraTest(id, evaluate);
+    onProgress(index, verdict);
     if (verdict !== SubmissionStatus.Accepted) return { failedCaseId: id, verdict };
   }
   return null;

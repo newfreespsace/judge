@@ -78,8 +78,9 @@ export interface SubmissionProgress<TestcaseResult> {
   status?: SubmissionStatus;
   score?: number;
   totalOccupiedTime?: number;
-  extraTests?: ExtraTestResult;
   extraTestsVersion?: string;
+
+  extraTests?: ExtraTestResult;
 
   compile?: {
     success: boolean;
@@ -122,6 +123,7 @@ export interface SubmissionTask<JudgeInfo, SubmissionContent, TestcaseResult, Ex
     testcaseRunning(subtaskIndex: number, testcaseIndex: number): void;
     testcaseFinished(subtaskIndex: number, testcaseIndex: number, result: TestcaseResult): void;
     subtaskScoreUpdated(subtaskIndex: number, newScore: number): void;
+    extraTestsUpdated(extraTests: ExtraTestResult): void;
     finished(status: SubmissionStatus, score: number, extraTests?: ExtraTestResult): void;
   };
 
@@ -313,6 +315,12 @@ export default async function onSubmission<JudgeInfo, SubmissionContent, Testcas
         progress.subtasks[subtaskIndex].score = (newScore * progress.subtasks[subtaskIndex].fullScore) / 100;
         task.reportProgressRaw(progress);
       },
+      extraTestsUpdated(extraTests) {
+        if (finished) return;
+        progress.progressType = SubmissionProgressType.Running;
+        progress.extraTests = extraTests;
+        task.reportProgressRaw(progress);
+      },
       finished(status, score, extraTests) {
         if (finished) return;
         finished = true;
@@ -355,6 +363,7 @@ export interface ExtraTestResult {
   baseRevision: string;
   ordinaryScore: number;
   ordinaryStatus: SubmissionStatus;
+  testcases?: (SubmissionStatus | "Waiting" | "Running" | "Skipped")[];
   failedCaseId?: number;
   verdict?: SubmissionStatus;
 }

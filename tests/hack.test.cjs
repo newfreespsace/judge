@@ -436,34 +436,54 @@ test("Extra Tests confirm TLE, stop after a failure, and retry judge faults", as
     "..": { SubmissionStatus: verdict }
   });
   const seen = [];
+  const progress = [];
   const results = [verdict.JudgementFailed, verdict.TimeLimitExceeded, verdict.Accepted, verdict.WrongAnswer];
   assert.deepEqual(
-    await evaluateExtraTests([1, 2, 3], async id => {
-      seen.push(id);
-      return results.shift();
-    }),
+    await evaluateExtraTests(
+      [1, 2, 3],
+      async id => {
+        seen.push(id);
+        return results.shift();
+      },
+      (index, status) => progress.push([index, status])
+    ),
     { failedCaseId: 2, verdict: verdict.WrongAnswer }
   );
   assert.deepEqual(seen, [1, 1, 1, 2]);
+  assert.deepEqual(progress, [
+    [0, "Running"],
+    [0, "Accepted"],
+    [1, "Running"],
+    [1, "WrongAnswer"]
+  ]);
 
+  const ignoreProgress = () => {};
   let attempts = 0;
   assert.deepEqual(
-    await evaluateExtraTests([1], async () => {
-      attempts++;
-      return verdict.TimeLimitExceeded;
-    }),
+    await evaluateExtraTests(
+      [1],
+      async () => {
+        attempts++;
+        return verdict.TimeLimitExceeded;
+      },
+      ignoreProgress
+    ),
     { failedCaseId: 1, verdict: verdict.TimeLimitExceeded }
   );
   assert.equal(attempts, 2);
-  assert.equal(await evaluateExtraTests([], async () => assert.fail("no extra case expected")), null);
+  assert.equal(await evaluateExtraTests([], async () => assert.fail("no extra case expected"), ignoreProgress), null);
   await assert.rejects(
-    evaluateExtraTests([1], async () => verdict.JudgementFailed),
+    evaluateExtraTests([1], async () => verdict.JudgementFailed, ignoreProgress),
     /checker failed/
   );
   await assert.rejects(
-    evaluateExtraTests([1], async () => {
-      throw new CanceledError();
-    }),
+    evaluateExtraTests(
+      [1],
+      async () => {
+        throw new CanceledError();
+      },
+      ignoreProgress
+    ),
     CanceledError
   );
 });
@@ -478,7 +498,8 @@ test("Traditional reuses its compilation and applies 97 only after ordinary AC",
   let ordinaryCalls = 0;
   const inputs = [];
   let ordinaryStatus = verdict.Accepted;
-  const finished = [];
+  let correctOutput = false;
+  const reports = [];
   const { runTask } = await loadSource("task/submission/traditional/index.ts", {
     "simple-sandbox": { SandboxStatus: sandboxStatus },
     "@/task/submission": { SubmissionStatus: verdict },
@@ -496,7 +517,7 @@ test("Traditional reuses its compilation and applies 97 only after ordinary AC",
       runSandbox: async (_taskId, options) => {
         const working = options.extraMounts[1].mappedPath.outside;
         inputs.push(await fs.readFile(path.join(working, "case.in"), "utf8"));
-        await fs.writeFile(path.join(working, "case.out"), "incorrect\n");
+        await fs.writeFile(path.join(working, "case.out"), correctOutput ? "correct\n" : "incorrect\n");
         return { status: sandboxStatus.OK, time: 1000, memory: 128 };
       }
     },
@@ -527,16 +548,27 @@ test("Traditional reuses its compilation and applies 97 only after ordinary AC",
     "./extraTests": { evaluateExtraTests },
     "../common": {
       getExtraSourceFiles: () => [],
-      runCommonTask: async ({ onResult }) => {
+      runCommonTask: async ({ task, onResult }) => {
         ordinaryCalls++;
+        task.events.startedRunning(0, [100]);
+        task.events.subtaskScoreUpdated(0, ordinaryStatus === verdict.Accepted ? 100 : 59);
         await onResult(ordinaryStatus, ordinaryStatus === verdict.Accepted ? 100 : 59);
       }
     }
+  });
+  const { default: onSubmission } = await loadSource("task/submission/index.ts", {
+    "@/file": { ensureFiles: async () => {}, retainTestdata: async () => async () => {} },
+    "@/error": { CanceledError },
+    "./submissionFile": {},
+    "./traditional": { runTask, validateJudgeInfo: async () => {} },
+    "./interaction": {},
+    "./submit-answer": {}
   });
   const plan = { version: "plan", baseRevision: "base", caseIds: [7, 8] };
   const task = {
     taskId: "test-extra",
     extraInfo: {
+      problemType: "Traditional",
       judgeInfo: {
         timeLimit: 1000,
         memoryLimit: 128,
@@ -548,33 +580,51 @@ test("Traditional reuses its compilation and applies 97 only after ordinary AC",
       submissionContent: { language: "cpp", code: "fixture" }
     },
     getExtraTest: async id => ({ input: Buffer.from(`${id}\n`), output: Buffer.from("correct\n") }),
-    events: { compiling() {}, compiled() {}, finished: (...result) => finished.push(result) }
+    reportProgressRaw: progress => reports.push(JSON.parse(JSON.stringify(progress)))
   };
 
-  await runTask(task);
+  await onSubmission(task);
   assert.equal(compileCalls, 1);
   assert.equal(ordinaryCalls, 1);
   assert.deepEqual(inputs, ["7\n"]);
-  assert.deepEqual(finished[0], [
-    "PartiallyCorrect",
-    97,
-    {
-      version: "plan",
-      baseRevision: "base",
-      ordinaryScore: 100,
-      ordinaryStatus: "Accepted",
-      failedCaseId: 7,
-      verdict: "WrongAnswer"
-    }
-  ]);
+  const running = reports.find(report => report.progressType === "Running" && report.extraTests);
+  assert.deepEqual(running.extraTests.testcases, ["Running", "Waiting"]);
+  assert.equal(running.subtasks[0].score, 100);
+  const failed = reports.pop();
+  assert.equal(failed.status, "PartiallyCorrect");
+  assert.equal(failed.score, 97);
+  assert.deepEqual(failed.extraTests, {
+    version: "plan",
+    baseRevision: "base",
+    ordinaryScore: 100,
+    ordinaryStatus: "Accepted",
+    failedCaseId: 7,
+    verdict: "WrongAnswer",
+    testcases: ["WrongAnswer", "Skipped"]
+  });
 
   ordinaryStatus = verdict.WrongAnswer;
-  await runTask(task);
-  assert.deepEqual(finished[1].slice(0, 2), ["WrongAnswer", 59]);
+  await onSubmission(task);
+  const ordinaryFailure = reports.pop();
+  assert.equal(ordinaryFailure.status, "WrongAnswer");
+  assert.equal(ordinaryFailure.score, 59);
+  assert.equal(ordinaryFailure.extraTests.testcases, undefined);
   assert.deepEqual(inputs, ["7\n"], "ordinary failures skip the extra stage");
+
   plan.replayBase = true;
+  correctOutput = true;
+  await onSubmission(task);
+  const passed = reports.pop();
+  assert.equal(passed.status, "Accepted");
+  assert.equal(passed.score, 100);
+  assert.deepEqual(passed.extraTests.testcases, ["Accepted", "Accepted"]);
+  assert.equal(passed.subtasks, undefined);
+
   plan.caseIds = [];
-  await runTask(task);
-  assert.deepEqual(finished[2].slice(0, 2), ["Accepted", 100]);
+  await onSubmission(task);
+  const restored = reports.pop();
+  assert.equal(restored.status, "Accepted");
+  assert.equal(restored.score, 100);
+  assert.equal(restored.extraTests.testcases, undefined);
   assert.equal(ordinaryCalls, 2, "a known ordinary result can be reused for restoration");
 });

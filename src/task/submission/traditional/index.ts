@@ -370,28 +370,39 @@ export async function runTask(
         ordinaryStatus: status,
         ordinaryScore: score
       };
-      if (status === SubmissionStatus.Accepted) {
-        const failure = await evaluateExtraTests(plan.caseIds, async id => {
-          // Each case is fetched separately to bound memory and transport size.
-          const bytes = await task.getExtraTest(id);
-          if (!bytes) throw new Error("Extra test data could not be loaded");
-          const result = await runTaskQueued(
-            async workingDirectory =>
-              await runTestcase(
-                task,
-                judgeInfo,
-                0,
-                { inputData: "", outputData: "", bytes },
-                null,
-                null,
-                null,
-                [compileResult, customCheckerCompileResult],
-                workingDirectory
-              )
-          );
-          return result.status as unknown as SubmissionStatus;
-        });
+      if (status === SubmissionStatus.Accepted && plan.caseIds.length) {
+        extra.testcases = plan.caseIds.map(() => "Waiting");
+        const failure = await evaluateExtraTests(
+          plan.caseIds,
+          async id => {
+            // Each case is fetched separately to bound memory and transport size.
+            const bytes = await task.getExtraTest(id);
+            if (!bytes) throw new Error("Extra test data could not be loaded");
+            const result = await runTaskQueued(
+              async workingDirectory =>
+                await runTestcase(
+                  task,
+                  judgeInfo,
+                  0,
+                  { inputData: "", outputData: "", bytes },
+                  null,
+                  null,
+                  null,
+                  [compileResult, customCheckerCompileResult],
+                  workingDirectory
+                )
+            );
+            return result.status as unknown as SubmissionStatus;
+          },
+          (index, testcaseStatus) => {
+            extra.testcases[index] = testcaseStatus;
+            task.events.extraTestsUpdated(extra);
+          }
+        );
         if (failure) {
+          extra.testcases = extra.testcases.map(testcaseStatus =>
+            testcaseStatus === "Waiting" ? "Skipped" : testcaseStatus
+          );
           return task.events.finished(SubmissionStatus.PartiallyCorrect, 97, { ...extra, ...failure });
         }
       }
